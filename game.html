@@ -1,0 +1,355 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Gesture Racer</title>
+
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+
+body {
+  overflow:hidden;
+  background:#080d18;
+  font-family:Arial,sans-serif;
+}
+
+#hud {
+  position:fixed;
+  top:20px;
+  left:20px;
+  color:white;
+  z-index:5;
+  font-size:20px;
+  background:#101b30dd;
+  padding:18px;
+  border-radius:12px;
+  line-height:1.8;
+}
+
+#message {
+  position:fixed;
+  top:45%;
+  width:100%;
+  text-align:center;
+  color:white;
+  font-size:34px;
+  z-index:5;
+  pointer-events:none;
+}
+
+#help {
+  position:fixed;
+  bottom:20px;
+  left:50%;
+  transform:translateX(-50%);
+  color:white;
+  background:#101b30dd;
+  padding:14px 22px;
+  border-radius:10px;
+  z-index:5;
+  white-space:nowrap;
+}
+
+#status {
+  position:fixed;
+  top:20px;
+  right:20px;
+  color:white;
+  background:#101b30dd;
+  padding:14px;
+  border-radius:10px;
+  z-index:5;
+}
+</style>
+</head>
+
+<body>
+
+<div id="hud">
+  🏎️ HAND GESTURE RACER<br>
+  SPEED: <span id="speed">0</span> km/h<br>
+  SCORE: <span id="score">0</span>
+</div>
+
+<div id="status">🟡 CONNECTING...</div>
+
+<div id="message">SHOW YOUR HAND TO START</div>
+
+<div id="help">
+  🖐️ MOVE LEFT / RIGHT &nbsp; ✊ FIST = ACCELERATE
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from "three";
+
+// SCENE
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb,35,180);
+
+const camera = new THREE.PerspectiveCamera(
+  65,innerWidth/innerHeight,0.1,300
+);
+
+camera.position.set(0,7,13);
+camera.lookAt(0,0,-10);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+
+// LIGHTS
+scene.add(new THREE.HemisphereLight(0xffffff,0x555566,2));
+
+const sun = new THREE.DirectionalLight(0xffffff,2);
+sun.position.set(-5,15,10);
+scene.add(sun);
+
+// ROAD
+const road = new THREE.Mesh(
+  new THREE.PlaneGeometry(12,220),
+  new THREE.MeshStandardMaterial({color:0x292d35})
+);
+
+road.rotation.x=-Math.PI/2;
+road.position.z=-85;
+scene.add(road);
+
+// ROAD BORDERS
+for(const x of [-6.2,6.2]){
+  const border=new THREE.Mesh(
+    new THREE.BoxGeometry(0.3,0.15,220),
+    new THREE.MeshStandardMaterial({color:0xffffff})
+  );
+
+  border.position.set(x,0.08,-85);
+  scene.add(border);
+}
+
+// LANE MARKINGS
+const marks=[];
+
+for(const x of [-2,2]){
+  for(let i=0;i<22;i++){
+    const mark=new THREE.Mesh(
+      new THREE.BoxGeometry(0.12,0.04,3),
+      new THREE.MeshStandardMaterial({color:0xffffff})
+    );
+
+    mark.position.set(x,0.04,-i*10);
+    scene.add(mark);
+    marks.push(mark);
+  }
+}
+
+// PLAYER CAR
+const car=new THREE.Group();
+
+const body=new THREE.Mesh(
+  new THREE.BoxGeometry(1.8,0.65,3.2),
+  new THREE.MeshStandardMaterial({
+    color:0xff263f,
+    metalness:0.3,
+    roughness:0.3
+  })
+);
+
+body.position.y=0.65;
+car.add(body);
+
+const cabin=new THREE.Mesh(
+  new THREE.BoxGeometry(1.35,0.65,1.5),
+  new THREE.MeshStandardMaterial({color:0x162e45})
+);
+
+cabin.position.set(0,1.25,-0.25);
+car.add(cabin);
+
+for(const x of [-0.95,0.95]){
+  for(const z of [-1,1]){
+    const wheel=new THREE.Mesh(
+      new THREE.CylinderGeometry(0.38,0.38,0.22,20),
+      new THREE.MeshStandardMaterial({color:0x111111})
+    );
+
+    wheel.rotation.z=Math.PI/2;
+    wheel.position.set(x,0.4,z);
+    car.add(wheel);
+  }
+}
+
+car.position.set(0,0,5);
+scene.add(car);
+
+// OBSTACLES
+const obstacles=[];
+
+function makeObstacle(z){
+  const obstacle=new THREE.Mesh(
+    new THREE.BoxGeometry(1.7,1.5,1.7),
+    new THREE.MeshStandardMaterial({color:0xffa500})
+  );
+
+  obstacle.position.set(
+    [-4,0,4][Math.floor(Math.random()*3)],
+    0.8,z
+  );
+
+  scene.add(obstacle);
+  obstacles.push(obstacle);
+}
+
+for(let i=0;i<7;i++){
+  makeObstacle(-100-i*18);
+}
+
+// GAME VARIABLES
+let speed=0;
+let score=0;
+let running=false;
+let crashed=false;
+
+let steer=0;
+let accelerate=false;
+let handDetected=false;
+
+// CONNECT TO PYTHON SERVER
+async function getHandControl(){
+  try{
+    const response=await fetch(
+      "http://127.0.0.1:5000/control",
+      {cache:"no-store"}
+    );
+
+    if(!response.ok) throw new Error("Server error");
+
+    const data=await response.json();
+
+    steer=data.steer || 0;
+    accelerate=data.accelerate || false;
+
+    handDetected=true;
+
+    document.getElementById("status").textContent=
+      "🟢 CAMERA CONNECTED";
+
+    if(!running && !crashed){
+      running=true;
+      document.getElementById("message").textContent=
+        "🏎️ RACE STARTED!";
+    }
+
+  }catch(error){
+
+    handDetected=false;
+    steer=0;
+    accelerate=false;
+
+    document.getElementById("status").textContent=
+      "🔴 CAMERA DISCONNECTED";
+
+    document.getElementById("message").textContent=
+      "START PYTHON HAND TRACKING";
+  }
+}
+
+setInterval(getHandControl,80);
+
+// GAME LOOP
+function animate(){
+  requestAnimationFrame(animate);
+
+  if(running && !crashed && handDetected){
+
+    // SPEED CONTROL
+    const targetSpeed=accelerate?100:20;
+
+    speed+=(targetSpeed-speed)*0.035;
+
+    // HAND STEERING
+    if(Math.abs(steer)>0.12){
+      car.position.x+=steer*0.11;
+    }
+
+    car.position.x=THREE.MathUtils.clamp(
+      car.position.x,-4.5,4.5
+    );
+
+    car.rotation.z=-steer*0.08;
+
+    const movement=0.15+speed*0.012;
+
+    // ROAD MOVEMENT
+    marks.forEach(mark=>{
+      mark.position.z+=movement;
+
+      if(mark.position.z>12){
+        mark.position.z-=220;
+      }
+    });
+
+    // OBSTACLE MOVEMENT
+    obstacles.forEach(obstacle=>{
+
+      obstacle.position.z+=movement;
+
+      if(obstacle.position.z>12){
+        obstacle.position.z=-120-Math.random()*40;
+
+        obstacle.position.x=
+          [-4,0,4][Math.floor(Math.random()*3)];
+
+        score+=10;
+      }
+
+      // COLLISION
+      if(
+        Math.abs(obstacle.position.z-car.position.z)<1.5 &&
+        Math.abs(obstacle.position.x-car.position.x)<1.4
+      ){
+        crashed=true;
+        running=false;
+
+        document.getElementById("message").textContent=
+          "💥 GAME OVER! REFRESH TO RESTART";
+      }
+    });
+
+    score+=0.05;
+  }
+
+  document.getElementById("speed").textContent=
+    Math.round(speed);
+
+  document.getElementById("score").textContent=
+    Math.floor(score);
+
+  camera.position.x+=(car.position.x*0.35-camera.position.x)*0.05;
+
+  camera.lookAt(car.position.x*0.2,0,-10);
+
+  renderer.render(scene,camera);
+}
+
+addEventListener("resize",()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+animate();
+
+</script>
+</body>
+</html>
